@@ -1,962 +1,551 @@
-/* ==========================================================================
-   PHY 0533 1203D — Interactive Digital Textbook Engine
-   Handles: Chapter Assembly, KaTeX Math + Copy LaTeX, 5 Interactive Physics
-   Simulations, Quick Quizzes, Live Highlighting Search, Study Progress,
-   Paper Themes, Revision Mode, and Expand/Collapse All.
-   ========================================================================== */
+/* ==========================================================
+   PHY 0533 1203D — Application controller
+   ========================================================== */
+(function () {
+  'use strict';
+  const $  = (s, c = document) => c.querySelector(s);
+  const $$ = (s, c = document) => Array.from(c.querySelectorAll(s));
+  const ORDER = ['ch0', 'ch1', 'ch2', 'ch3', 'ch4'];
+  const STORAGE_KEY = 'phy0533.state.v1';
 
-document.addEventListener("DOMContentLoaded", () => {
-  const STORAGE_KEYS = {
-    theme: "phy0533_theme",
-    progress: "phy0533_studied_sections"
-  };
+  const state = (() => {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; }
+    catch { return {}; }
+  })();
+  state.studied    = state.studied    || {};
+  state.theme      = state.theme      || 'ivory';
+  state.revision   = state.revision   || false;
+  const save = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 
-  /* ------------------------------------------------------------------------
-     1. Assemble Modular Chapters from window.BOOK_CHAPTERS
-     ------------------------------------------------------------------------ */
-  const container = document.getElementById("chapters-container");
-  const chapterKeys = ["ch0", "ch1", "ch2", "ch3", "ch4"];
-  const loadedHtml = [];
-
-  chapterKeys.forEach((key) => {
-    if (window.BOOK_CHAPTERS && typeof window.BOOK_CHAPTERS[key] === "string") {
-      loadedHtml.push(window.BOOK_CHAPTERS[key]);
-    }
-  });
-
-  if (loadedHtml.length > 0) {
-    container.innerHTML = loadedHtml.join("\n");
-  } else {
-    container.innerHTML = `
-      <article class="chapter">
-        <div class="chapter-header">
-          <p class="chapter-unit">Modular Textbook Engine Ready</p>
-          <h2 class="chapter-title">Awaiting Chapter Modules (chapters/ch0.js – ch4.js)</h2>
-        </div>
-        <p>Place the generated chapter scripts inside the <code>chapters/</code> directory and reload <code>index.html</code>.</p>
-      </article>
-    `;
+  /* ---------- Chapter injection ---------- */
+  function renderChapters() {
+    const main = $('#book-main');
+    const chapters = window.BOOK_CHAPTERS || {};
+    let html = '';
+    ORDER.forEach(id => {
+      const c = chapters[id];
+      if (c && c.html) html += c.html;
+    });
+    main.innerHTML = html;
+    // Inject study checkbox after each section
+    $$('.chapter section.card[id]').forEach(sec => {
+      const row = document.createElement('div');
+      row.className = 'study-row';
+      const checked = state.studied[sec.id] ? 'checked' : '';
+      row.innerHTML = `<label><input type="checkbox" data-study-id="${sec.id}" ${checked}> Mark as studied</label>`;
+      sec.appendChild(row);
+    });
   }
 
-  /* ------------------------------------------------------------------------
-     2. Render KaTeX Mathematics & Attach "Copy LaTeX" Buttons
-     ------------------------------------------------------------------------ */
-  function renderMathAndCopyButtons(rootEl) {
-    if (window.renderMathInElement) {
-      window.renderMathInElement(rootEl, {
-        delimiters: [
-          { left: "$$", right: "$$", display: true },
-          { left: "\\[", right: "\\]", display: true },
-          { left: "$", right: "$", display: false },
-          { left: "\\(", right: "\\)", display: false }
-        ],
-        throwOnError: false
+  /* ---------- Table of contents ---------- */
+  function buildTOC() {
+    const toc = $('#toc');
+    const chapters = window.BOOK_CHAPTERS || {};
+    let html = '';
+    ORDER.forEach(id => {
+      const c = chapters[id];
+      if (!c) return;
+      if (c.part) html += `<div class="toc-unit">${c.part}</div>`;
+      const href = c.anchor || `#${id}`;
+      html += `<a href="${href}" class="toc-chapter" data-toc-id="${id}"><span class="num">${c.num || ''}</span><span>${c.title}</span></a>`;
+      if (Array.isArray(c.sections) && c.sections.length) {
+        html += `<div class="toc-sections">`;
+        c.sections.forEach(s => {
+          html += `<a href="#${s.id}" data-section-id="${s.id}"><span class="num">${s.num}</span><span>${s.title}</span></a>`;
+        });
+        html += `</div>`;
+      }
+    });
+    toc.innerHTML = html;
+  }
+
+  /* ---------- KaTeX ---------- */
+  function renderMath() {
+    if (typeof renderMathInElement !== 'function') return;
+    renderMathInElement(document.body, {
+      delimiters: [
+        { left: '$$', right: '$$', display: true },
+        { left: '\\[', right: '\\]', display: true },
+        { left: '$',  right: '$',  display: false },
+        { left: '\\(', right: '\\)', display: false }
+      ],
+      throwOnError: false,
+      errorColor: '#cc0000',
+      ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+    });
+  }
+
+  /* ---------- Theme ---------- */
+  function initTheme() {
+    const btn = $('#themeBtn');
+    const setTheme = t => {
+      document.documentElement.setAttribute('data-theme', t);
+      state.theme = t; save();
+    };
+    setTheme(state.theme);
+    const cycle = ['ivory', 'sepia', 'dark'];
+    btn.addEventListener('click', () => {
+      const next = cycle[(cycle.indexOf(state.theme) + 1) % 3];
+      setTheme(next);
+    });
+  }
+
+  /* ---------- Revision mode ---------- */
+  function initRevision() {
+    const btn = $('#revBtn');
+    const set = v => {
+      document.body.classList.toggle('rev', v);
+      btn.setAttribute('aria-pressed', v ? 'true' : 'false');
+      state.revision = v; save();
+    };
+    set(state.revision);
+    btn.addEventListener('click', () => set(!state.revision));
+  }
+
+  /* ---------- Search ---------- */
+  function initSearch() {
+    const input = $('#searchInput');
+    const results = $('#searchResults');
+    const tocLinks = $$('#toc a');
+
+    input.addEventListener('input', () => {
+      const q = input.value.trim().toLowerCase();
+      if (!q) {
+        results.hidden = true; results.innerHTML = '';
+        tocLinks.forEach(a => (a.style.display = ''));
+        return;
+      }
+      // Filter TOC
+      tocLinks.forEach(a => {
+        const t = a.textContent.toLowerCase();
+        a.style.display = t.includes(q) ? '' : 'none';
       });
-    }
+      // Search body
+      const hits = [];
+      $$('.chapter h1, .chapter h2, .chapter h3, .chapter p, .chapter .key, .chapter .env, .chapter .must').forEach(el => {
+        const txt = el.textContent;
+        if (txt.toLowerCase().includes(q)) {
+          let target = el;
+          while (target && !target.id && target !== document.body) target = target.parentElement;
+          if (target && target.id) {
+            const ctx = txt.slice(Math.max(0, txt.toLowerCase().indexOf(q) - 30), txt.toLowerCase().indexOf(q) + q.length + 30);
+            hits.push({ id: target.id, title: (el.querySelector('h2,h3') || el).textContent.slice(0, 90), ctx });
+          }
+        }
+      });
+      const uniq = [];
+      const seen = new Set();
+      hits.forEach(h => { if (!seen.has(h.id)) { seen.add(h.id); uniq.push(h); } });
+      if (!uniq.length) {
+        results.innerHTML = '<div class="search-empty">No matches found.</div>';
+      } else {
+        results.innerHTML = uniq.slice(0, 12).map(h =>
+          `<a href="#${h.id}"><span>${escapeHtml(h.title)}</span><span class="rs-ctx">…${escapeHtml(h.ctx)}…</span></a>`
+        ).join('');
+      }
+      results.hidden = false;
+    });
+    input.addEventListener('blur', () => setTimeout(() => (results.hidden = true), 200));
+    input.addEventListener('focus', () => { if (input.value.trim()) results.hidden = false; });
+  }
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
 
-    rootEl.querySelectorAll(".katex-display").forEach((displayBlock) => {
-      if (displayBlock.querySelector(".copy-tex-btn")) return;
-      const annotation = displayBlock.querySelector('annotation[encoding="application/x-tex"]');
-      if (!annotation) return;
+  /* ---------- Study progress ---------- */
+  function initStudyProgress() {
+    const total = $$('.chapter section.card[id]').length;
+    const update = () => {
+      const done = Object.keys(state.studied).filter(k => state.studied[k]).length;
+      const pct = total ? Math.round((done / total) * 100) : 0;
+      $('#progressPct').textContent = pct + '%';
+      $('#progressFill').style.width = pct + '%';
+    };
+    document.addEventListener('change', e => {
+      if (e.target.matches('[data-study-id]')) {
+        state.studied[e.target.dataset.studyId] = e.target.checked;
+        save(); update();
+      }
+    });
+    update();
+  }
 
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "copy-tex-btn";
-      btn.textContent = "Copy LaTeX";
-      btn.title = "Copy raw TeX equation to clipboard";
+  /* ---------- Expand / collapse all ---------- */
+  function initExpand() {
+    const btn = $('#expandBtn');
+    let allOpen = false;
+    btn.addEventListener('click', () => {
+      allOpen = !allOpen;
+      $$('details').forEach(d => (d.open = allOpen));
+    });
+  }
 
-      btn.addEventListener("click", async () => {
-        const tex = annotation.textContent.trim();
+  /* ---------- Copy LaTeX ---------- */
+  function initCopyLatex() {
+    $$('.katex-display').forEach(el => {
+      const tex = el.querySelector('annotation')?.textContent || '';
+      if (!tex) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'latex-wrap';
+      el.parentNode.insertBefore(wrap, el);
+      wrap.appendChild(el);
+      const btn = document.createElement('button');
+      btn.className = 'copy-tex';
+      btn.type = 'button';
+      btn.textContent = 'Copy LaTeX';
+      btn.addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText(tex);
-          btn.textContent = "Copied!";
+          btn.textContent = '✓ Copied';
+          setTimeout(() => (btn.textContent = 'Copy LaTeX'), 1200);
         } catch {
-          const ta = document.createElement("textarea");
-          ta.value = tex;
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand("copy");
-          document.body.removeChild(ta);
-          btn.textContent = "Copied!";
-        }
-        setTimeout(() => {
-          btn.textContent = "Copy LaTeX";
-        }, 1400);
-      });
-
-      displayBlock.appendChild(btn);
-    });
-  }
-
-  renderMathAndCopyButtons(document.body);
-
-  /* ------------------------------------------------------------------------
-     3. Paper Theme Switcher (Ivory / Sepia / Dark)
-     ------------------------------------------------------------------------ */
-  const themeBtns = [...document.querySelectorAll(".theme-btn")];
-  function applyTheme(themeName) {
-    const valid = ["ivory", "sepia", "dark"].includes(themeName) ? themeName : "ivory";
-    document.documentElement.setAttribute("data-theme", valid);
-    themeBtns.forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.setTheme === valid);
-    });
-    try {
-      localStorage.setItem(STORAGE_KEYS.theme, valid);
-    } catch {}
-    // Redraw canvases so canvas stroke colors adapt to theme
-    window.dispatchEvent(new Event("book-theme-changed"));
-  }
-
-  try {
-    const savedTheme = localStorage.getItem(STORAGE_KEYS.theme);
-    if (savedTheme) applyTheme(savedTheme);
-  } catch {}
-
-  themeBtns.forEach((btn) => {
-    btn.addEventListener("click", () => applyTheme(btn.dataset.setTheme));
-  });
-
-  /* ------------------------------------------------------------------------
-     4. Revision Mode, Expand/Collapse All, Print & Mobile Drawer
-     ------------------------------------------------------------------------ */
-  const revBtn = document.getElementById("revBtn");
-  revBtn.addEventListener("click", () => {
-    const isRev = document.body.classList.toggle("rev");
-    revBtn.setAttribute("aria-pressed", String(isRev));
-  });
-
-  const expandAllBtn = document.getElementById("expandAllBtn");
-  expandAllBtn.addEventListener("click", () => {
-    const allDetails = [...document.querySelectorAll("#book-root details")];
-    const shouldOpen = expandAllBtn.getAttribute("aria-pressed") !== "true";
-    allDetails.forEach((d) => {
-      d.open = shouldOpen;
-    });
-    expandAllBtn.setAttribute("aria-pressed", String(shouldOpen));
-    expandAllBtn.textContent = shouldOpen ? "Collapse All" : "Expand All";
-  });
-
-  document.getElementById("printBtn").addEventListener("click", () => {
-    window.print();
-  });
-
-  const menuBtn = document.getElementById("menuBtn");
-  const sidebar = document.getElementById("sidebar");
-  menuBtn.addEventListener("click", () => {
-    const isOpen = document.body.classList.toggle("drawer-open");
-    menuBtn.setAttribute("aria-expanded", String(isOpen));
-  });
-
-  sidebar.addEventListener("click", (e) => {
-    if (e.target.closest("a") && window.innerWidth <= 960) {
-      document.body.classList.remove("drawer-open");
-      menuBtn.setAttribute("aria-expanded", "false");
-    }
-  });
-
-  /* ------------------------------------------------------------------------
-     5. Reading Progress Tracker ("Mark as Studied" in localStorage)
-     ------------------------------------------------------------------------ */
-  let studiedSet = new Set();
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.progress) || "[]");
-    if (Array.isArray(raw)) studiedSet = new Set(raw);
-  } catch {}
-
-  const sectionBlocks = [...document.querySelectorAll(".section-block[id]")];
-  const tocSubLinks = [...document.querySelectorAll("#tocNav .toc-subs a")];
-
-  function updateProgressUI() {
-    const total = tocSubLinks.length || sectionBlocks.length || 24;
-    let completed = 0;
-    tocSubLinks.forEach((link) => {
-      const id = link.dataset.target;
-      const done = studiedSet.has(id);
-      link.classList.toggle("studied-link", done);
-      if (done) completed++;
-    });
-
-    const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
-    document.getElementById("progressText").textContent = `${completed} / ${total} (${pct}%)`;
-    document.getElementById("progressFill").style.width = `${pct}%`;
-    document.getElementById("progressBarWrap").setAttribute("aria-valuenow", String(pct));
-  }
-
-  sectionBlocks.forEach((sec) => {
-    const secId = sec.id;
-    const headRow = sec.querySelector(".section-head-row");
-    if (!headRow) return;
-
-    const label = document.createElement("label");
-    label.className = "study-check-label";
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = studiedSet.has(secId);
-    label.classList.toggle("is-studied", checkbox.checked);
-
-    const span = document.createElement("span");
-    span.textContent = checkbox.checked ? "Studied" : "Mark as Studied";
-
-    checkbox.addEventListener("change", () => {
-      if (checkbox.checked) {
-        studiedSet.add(secId);
-        span.textContent = "Studied";
-        label.classList.add("is-studied");
-      } else {
-        studiedSet.delete(secId);
-        span.textContent = "Mark as Studied";
-        label.classList.remove("is-studied");
-      }
-      try {
-        localStorage.setItem(STORAGE_KEYS.progress, JSON.stringify([...studiedSet]));
-      } catch {}
-      updateProgressUI();
-    });
-
-    label.appendChild(checkbox);
-    label.appendChild(span);
-    headRow.appendChild(label);
-  });
-
-  updateProgressUI();
-
-  /* ------------------------------------------------------------------------
-     6. Enhanced Live Search with Safe Text Highlighting & TOC Filtering
-     ------------------------------------------------------------------------ */
-  const searchInput = document.getElementById("searchInput");
-  const clearSearchBtn = document.getElementById("clearSearchBtn");
-  const searchStats = document.getElementById("searchStats");
-
-  function clearHighlights(root) {
-    root.querySelectorAll("mark.search-hit").forEach((mark) => {
-      const parent = mark.parentNode;
-      parent.replaceChild(document.createTextNode(mark.textContent), mark);
-      parent.normalize();
-    });
-  }
-
-  function highlightMatches(root, query) {
-    if (!query || query.length < 2) return 0;
-    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const regex = new RegExp(`(${escaped})`, "gi");
-    let count = 0;
-
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-        const parent = node.parentElement;
-        if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest(".katex, script, style, button, input, select, textarea, mark")) {
-          return NodeFilter.FILTER_REJECT;
-        }
-        return regex.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-      }
-    });
-
-    const textNodes = [];
-    while (walker.nextNode()) textNodes.push(walker.currentNode);
-
-    textNodes.forEach((textNode) => {
-      const parts = textNode.nodeValue.split(regex);
-      if (parts.length <= 1) return;
-      const frag = document.createDocumentFragment();
-      parts.forEach((part) => {
-        if (part.toLowerCase() === query.toLowerCase()) {
-          const mark = document.createElement("mark");
-          mark.className = "search-hit";
-          mark.textContent = part;
-          frag.appendChild(mark);
-          count++;
-        } else if (part) {
-          frag.appendChild(document.createTextNode(part));
+          btn.textContent = 'Copy failed';
         }
       });
-      textNode.parentNode.replaceChild(frag, textNode);
+      wrap.appendChild(btn);
     });
-
-    return count;
   }
 
-  function runSearch() {
-    const rawTerm = searchInput.value.trim();
-    const term = rawTerm.toLowerCase();
-    clearSearchBtn.hidden = rawTerm.length === 0;
-
-    clearHighlights(container);
-
-    if (!term) {
-      sectionBlocks.forEach((sec) => sec.classList.remove("off"));
-      tocSubLinks.forEach((link) => link.classList.remove("off"));
-      searchStats.textContent = "";
-      return;
-    }
-
-    let matchedSections = 0;
-    sectionBlocks.forEach((sec) => {
-      const match = sec.textContent.toLowerCase().includes(term);
-      sec.classList.toggle("off", !match);
-      if (match) matchedSections++;
-      const tocLink = document.querySelector(`#tocNav a[data-target="${sec.id}"]`);
-      if (tocLink) tocLink.classList.toggle("off", !match);
+  /* ---------- Sidebar (mobile) ---------- */
+  function initSidebar() {
+    const menuBtn = $('#menuBtn');
+    const backdrop = $('#backdrop');
+    menuBtn.addEventListener('click', () => document.body.classList.toggle('side-open'));
+    backdrop.addEventListener('click', () => document.body.classList.remove('side-open'));
+    $('#toc').addEventListener('click', e => {
+      if (e.target.closest('a') && window.innerWidth <= 1024) {
+        document.body.classList.remove('side-open');
+      }
     });
-
-    const hitCount = highlightMatches(container, rawTerm);
-    searchStats.textContent = `${matchedSections} section(s), ${hitCount} highlight(s)`;
   }
 
-  searchInput.addEventListener("input", runSearch);
-  clearSearchBtn.addEventListener("click", () => {
-    searchInput.value = "";
-    runSearch();
-    searchInput.focus();
-  });
-
-  /* ------------------------------------------------------------------------
-     7. Scroll-Spy Active TOC Highlight & Floating Back-to-Top Button
-     ------------------------------------------------------------------------ */
-  const allTocLinks = [...document.querySelectorAll("#tocNav a")];
-  const spyTargets = [...document.querySelectorAll(".chapter[id], .section-block[id]")];
-
-  if ("IntersectionObserver" in window && spyTargets.length > 0) {
-    const spyObserver = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            const id = entry.target.id;
-            allTocLinks.forEach((a) => {
-              a.setAttribute("aria-current", a.dataset.target === id ? "true" : "false");
-            });
-          }
-        });
-      },
-      { rootMargin: "-15% 0px -70% 0px" }
-    );
-    spyTargets.forEach((el) => spyObserver.observe(el));
-  }
-
-  const backToTop = document.getElementById("backToTop");
-  window.addEventListener(
-    "scroll",
-    () => {
-      backToTop.classList.toggle("visible", window.scrollY > 500);
-    },
-    { passive: true }
-  );
-  backToTop.addEventListener("click", () => {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  });
-
-  /* ------------------------------------------------------------------------
-     8. Interactive Quick Quiz Grader
-     ------------------------------------------------------------------------ */
-  document.querySelectorAll("[data-quiz]").forEach((quizEl) => {
-    quizEl.querySelectorAll(".quiz-q").forEach((qEl) => {
-      const correctIdx = Number(qEl.dataset.answer);
-      const explanation = qEl.dataset.explanation || "";
-      const options = [...qEl.querySelectorAll(".quiz-opt")];
-      const feedback = qEl.querySelector(".quiz-feedback");
-
-      options.forEach((optBtn, idx) => {
-        optBtn.addEventListener("click", () => {
-          options.forEach((b, i) => {
-            b.classList.remove("is-correct", "is-wrong");
-            if (i === correctIdx) b.classList.add("is-correct");
+  /* ---------- Scroll spy + back-to-top ---------- */
+  function initScrollSpy() {
+    const btn = $('#backToTop');
+    const sectionEls = $$('[id^="s"], .chapter[id]');
+    const io = new IntersectionObserver(entries => {
+      entries.forEach(en => {
+        if (en.isIntersecting) {
+          const id = en.target.id;
+          $$('#toc a').forEach(a => {
+            const match = a.getAttribute('href') === '#' + id;
+            a.setAttribute('aria-current', match ? 'true' : 'false');
           });
-          if (idx === correctIdx) {
-            feedback.textContent = `✓ Correct. ${explanation}`;
-          } else {
-            optBtn.classList.add("is-wrong");
-            feedback.textContent = `✗ Not quite. ${explanation}`;
-          }
-        });
+        }
       });
-    });
-  });
+    }, { rootMargin: '-30% 0px -60% 0px' });
+    sectionEls.forEach(el => io.observe(el));
 
-  /* ------------------------------------------------------------------------
-     9. Interactive Physics Simulation Labs (Canvas Widgets)
-     ------------------------------------------------------------------------ */
-  function getThemeColors() {
-    const cs = getComputedStyle(document.documentElement);
-    return {
-      ink: cs.getPropertyValue("--ink").trim() || "#1a1d20",
-      muted: cs.getPropertyValue("--muted").trim() || "#525960",
-      accent: cs.getPropertyValue("--accent").trim() || "#164e63",
-      warn: cs.getPropertyValue("--warn-border").trim() || "#9f2d20",
-      rule: cs.getPropertyValue("--rule").trim() || "#d5d0c5"
-    };
+    window.addEventListener('scroll', () => {
+      btn.hidden = window.scrollY < 600;
+    }, { passive: true });
+    btn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
   }
 
-  // LAB 1 (Ch 1): Projectile Motion & Complementary Angle Lab
-  document.querySelectorAll('[data-sim="projectile"]').forEach((mount) => {
-    mount.innerHTML = `
-      <div class="sim-header">
-        <span class="sim-title">Interactive Lab 1.1 — Projectile Trajectory &amp; Complementary Angle Explorer</span>
-        <span class="sim-badge">g = 9.81 m/s²</span>
-      </div>
-      <div class="sim-canvas-wrap"><canvas width="680" height="240"></canvas></div>
-      <div class="sim-controls">
-        <div class="sim-control-item">
-          <label><span>Launch Speed v₀</span><span data-val="v0">30 m/s</span></label>
-          <input type="range" data-in="v0" min="10" max="50" step="1" value="30">
-        </div>
-        <div class="sim-control-item">
-          <label><span>Launch Angle θ₀</span><span data-val="ang">35°</span></label>
-          <input type="range" data-in="ang" min="5" max="85" step="1" value="35">
-        </div>
-      </div>
-      <div class="sim-readout" data-readout></div>
-    `;
-    const canvas = mount.querySelector("canvas");
-    const ctx = canvas.getContext("2d");
-    const v0In = mount.querySelector('[data-in="v0"]');
-    const angIn = mount.querySelector('[data-in="ang"]');
-    const v0Val = mount.querySelector('[data-val="v0"]');
-    const angVal = mount.querySelector('[data-val="ang"]');
-    const readout = mount.querySelector("[data-readout]");
-
-    function draw() {
-      const c = getThemeColors();
-      const v0 = Number(v0In.value);
-      const deg = Number(angIn.value);
-      const compDeg = 90 - deg;
-      v0Val.textContent = `${v0} m/s`;
-      angVal.textContent = `${deg}° (Comp: ${compDeg}°)`;
-
-      const g = 9.81;
-      const rad = (deg * Math.PI) / 180;
-      const compRad = (compDeg * Math.PI) / 180;
-
-      const T = (2 * v0 * Math.sin(rad)) / g;
-      const H = (v0 * v0 * Math.sin(rad) ** 2) / (2 * g);
-      const R = (v0 * v0 * Math.sin(2 * rad)) / g;
-
-      const maxRange = (50 * 50) / g; // ~255 m
-      const maxHeight = (50 * 50) / (2 * g); // ~127 m
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const padL = 44, padB = 28, padT = 18, padR = 24;
-      const plotW = canvas.width - padL - padR;
-      const plotH = canvas.height - padT - padB;
-
-      // Axes
-      ctx.strokeStyle = c.rule;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(padL, padT);
-      ctx.lineTo(padL, padT + plotH);
-      ctx.lineTo(padL + plotW, padT + plotH);
-      ctx.stroke();
-
-      function plotCurve(angleRad, color, dashed) {
-        ctx.save();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = dashed ? 1.8 : 2.6;
-        if (dashed) ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        const tTotal = (2 * v0 * Math.sin(angleRad)) / g;
-        const steps = 80;
-        for (let i = 0; i <= steps; i++) {
-          const t = (tTotal * i) / steps;
-          const x = v0 * Math.cos(angleRad) * t;
-          const y = v0 * Math.sin(angleRad) * t - 0.5 * g * t * t;
-          const px = padL + (x / maxRange) * plotW;
-          const py = padT + plotH - (y / maxHeight) * plotH;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      plotCurve(compRad, c.warn, true);
-      plotCurve(rad, c.accent, false);
-
-      ctx.fillStyle = c.muted;
-      ctx.font = "11px JetBrains Mono, monospace";
-      ctx.fillText("0 m", padL - 10, padT + plotH + 16);
-      ctx.fillText(`${Math.round(maxRange)} m`, padL + plotW - 36, padT + plotH + 16);
-      ctx.fillText(`Solid: θ₀=${deg}° | Dashed: 90°−θ₀=${compDeg}° (Identical Range R)`, padL + 10, padT + 14);
-
-      readout.innerHTML = `
-        <span>Flight Time T = <strong>${T.toFixed(2)} s</strong></span>
-        <span>Max Height H = <strong>${H.toFixed(2)} m</strong></span>
-        <span>Range R = <strong>${R.toFixed(2)} m</strong></span>
-        <span>Speed at Peak = <strong>${(v0 * Math.cos(rad)).toFixed(2)} m/s</strong></span>
-      `;
-    }
-
-    v0In.addEventListener("input", draw);
-    angIn.addEventListener("input", draw);
-    window.addEventListener("book-theme-changed", draw);
-    draw();
-  });
-
-  // LAB 2 (Ch 2): Forced Vibrations & Resonance Curve Visualizer
-  document.querySelectorAll('[data-sim="resonance"]').forEach((mount) => {
-    mount.innerHTML = `
-      <div class="sim-header">
-        <span class="sim-title">Interactive Lab 2.1 — Driven Damped Oscillator &amp; Resonance Curve</span>
-        <span class="sim-badge">A(ω) &amp; Phase Lag δ(ω)</span>
-      </div>
-      <div class="sim-canvas-wrap"><canvas width="680" height="230"></canvas></div>
-      <div class="sim-controls">
-        <div class="sim-control-item">
-          <label><span>Damping Ratio ζ = γ / ω₀</span><span data-val="zeta">0.12</span></label>
-          <input type="range" data-in="zeta" min="0.04" max="0.80" step="0.02" value="0.12">
-        </div>
-        <div class="sim-control-item">
-          <label><span>Driving Frequency Ratio ω / ω₀</span><span data-val="ratio">1.00</span></label>
-          <input type="range" data-in="ratio" min="0.10" max="2.40" step="0.02" value="1.00">
-        </div>
-      </div>
-      <div class="sim-readout" data-readout></div>
-    `;
-    const canvas = mount.querySelector("canvas");
-    const ctx = canvas.getContext("2d");
-    const zetaIn = mount.querySelector('[data-in="zeta"]');
-    const ratioIn = mount.querySelector('[data-in="ratio"]');
-    const zetaVal = mount.querySelector('[data-val="zeta"]');
-    const ratioVal = mount.querySelector('[data-val="ratio"]');
-    const readout = mount.querySelector("[data-readout]");
-
-    function draw() {
-      const c = getThemeColors();
-      const zeta = Number(zetaIn.value);
-      const r = Number(ratioIn.value);
-      zetaVal.textContent = zeta.toFixed(2);
-      ratioVal.textContent = r.toFixed(2);
-
-      const Q = 1 / (2 * zeta);
-      const normAmp = (u) => 1 / Math.sqrt((1 - u * u) ** 2 + (2 * zeta * u) ** 2);
-      const currentAmp = normAmp(r);
-      const phaseDeg = (Math.atan2(2 * zeta * r, 1 - r * r) * 180) / Math.PI;
-      const peakR = zeta < 0.707 ? Math.sqrt(1 - 2 * zeta * zeta) : 0;
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const padL = 44, padB = 28, padT = 18, padR = 24;
-      const plotW = canvas.width - padL - padR;
-      const plotH = canvas.height - padT - padB;
-      const maxU = 2.4;
-      const maxY = 6.5;
-
-      ctx.strokeStyle = c.rule;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(padL, padT);
-      ctx.lineTo(padL, padT + plotH);
-      ctx.lineTo(padL + plotW, padT + plotH);
-      ctx.stroke();
-
-      // Resonance curve A(u) / A_static
-      ctx.strokeStyle = c.accent;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      for (let i = 0; i <= 160; i++) {
-        const u = (maxU * i) / 160;
-        const a = Math.min(normAmp(u), maxY);
-        const px = padL + (u / maxU) * plotW;
-        const py = padT + plotH - (a / maxY) * plotH;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-
-      // Operating point marker
-      const opX = padL + (r / maxU) * plotW;
-      const opY = padT + plotH - (Math.min(currentAmp, maxY) / maxY) * plotH;
-      ctx.fillStyle = c.warn;
-      ctx.beginPath();
-      ctx.arc(opX, opY, 5.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = c.muted;
-      ctx.font = "11px JetBrains Mono, monospace";
-      ctx.fillText("ω/ω₀ = 1.0", padL + (1 / maxU) * plotW - 24, padT + plotH + 16);
-      ctx.fillText("Normalized Amplitude A(ω) / (F₀/k)", padL + 10, padT + 14);
-
-      readout.innerHTML = `
-        <span>Quality Factor Q = <strong>${Q.toFixed(2)}</strong></span>
-        <span>A / A_static = <strong>${currentAmp.toFixed(2)}×</strong></span>
-        <span>Phase Lag δ = <strong>${phaseDeg.toFixed(1)}°</strong></span>
-        <span>Peak Ratio ω_r/ω₀ = <strong>${peakR.toFixed(3)}</strong></span>
-      `;
-    }
-
-    zetaIn.addEventListener("input", draw);
-    ratioIn.addEventListener("input", draw);
-    window.addEventListener("book-theme-changed", draw);
-    draw();
-  });
-
-  // LAB 3 (Ch 2): Fourier Waveform Synthesizer
-  document.querySelectorAll('[data-sim="fourier"]').forEach((mount) => {
-    mount.innerHTML = `
-      <div class="sim-header">
-        <span class="sim-title">Interactive Lab 2.2 — Fourier Series Waveform Synthesizer</span>
-        <span class="sim-badge">Gibbs Phenomenon &amp; Harmonics</span>
-      </div>
-      <div class="sim-canvas-wrap"><canvas width="680" height="220"></canvas></div>
-      <div class="sim-controls">
-        <div class="sim-control-item">
-          <label><span>Waveform Type</span><span data-val="wave">Square Wave</span></label>
-          <div class="sim-harmonics-row" data-wave-btns>
-            <button type="button" class="active" data-w="square">Square</button>
-            <button type="button" data-w="sawtooth">Sawtooth</button>
-            <button type="button" data-w="triangle">Triangle</button>
-          </div>
-        </div>
-        <div class="sim-control-item">
-          <label><span>Max Harmonic Order N</span><span data-val="nmax">5</span></label>
-          <input type="range" data-in="nmax" min="1" max="25" step="1" value="5">
-        </div>
-      </div>
-      <div class="sim-readout" data-readout></div>
-    `;
-    const canvas = mount.querySelector("canvas");
-    const ctx = canvas.getContext("2d");
-    const nIn = mount.querySelector('[data-in="nmax"]');
-    const nVal = mount.querySelector('[data-val="nmax"]');
-    const wVal = mount.querySelector('[data-val="wave"]');
-    const readout = mount.querySelector("[data-readout]");
-    let waveType = "square";
-
-    mount.querySelectorAll("[data-w]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        mount.querySelectorAll("[data-w]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        waveType = btn.dataset.w;
-        wVal.textContent = btn.textContent + " Wave";
-        draw();
-      });
-    });
-
-    function evalIdeal(type, x) {
-      const phase = ((x % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-      if (type === "square") return phase < Math.PI ? 1 : -1;
-      if (type === "sawtooth") return phase < Math.PI ? phase / Math.PI : (phase - 2 * Math.PI) / Math.PI;
-      // triangle
-      return phase < Math.PI ? 1 - (2 * phase) / Math.PI : -3 + (2 * phase) / Math.PI;
-    }
-
-    function evalFourier(type, x, N) {
-      let sum = 0;
-      for (let n = 1; n <= N; n++) {
-        if (type === "square" && n % 2 === 1) {
-          sum += (4 / (Math.PI * n)) * Math.sin(n * x);
-        } else if (type === "sawtooth") {
-          const sign = n % 2 === 1 ? 1 : -1;
-          sum += ((2 * sign) / (Math.PI * n)) * Math.sin(n * x);
-        } else if (type === "triangle" && n % 2 === 1) {
-          sum += (8 / (Math.PI * Math.PI * n * n)) * Math.cos(n * x);
-        }
-      }
-      return sum;
-    }
-
-    function draw() {
-      const c = getThemeColors();
-      const N = Number(nIn.value);
-      nVal.textContent = String(N);
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const padL = 36, padR = 24, midY = canvas.height / 2, ampY = 74;
-      const plotW = canvas.width - padL - padR;
-
-      // Zero axis
-      ctx.strokeStyle = c.rule;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(padL, midY);
-      ctx.lineTo(padL + plotW, midY);
-      ctx.stroke();
-
-      // Target ideal waveform (dashed)
-      ctx.save();
-      ctx.strokeStyle = c.muted;
-      ctx.setLineDash([4, 4]);
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (let i = 0; i <= 240; i++) {
-        const x = (4 * Math.PI * i) / 240;
-        const px = padL + (i / 240) * plotW;
-        const py = midY - evalIdeal(waveType, x) * ampY;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-      ctx.restore();
-
-      // Fourier partial sum (solid)
-      ctx.strokeStyle = c.accent;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      for (let i = 0; i <= 320; i++) {
-        const x = (4 * Math.PI * i) / 320;
-        const px = padL + (i / 320) * plotW;
-        const py = midY - evalFourier(waveType, x, N) * ampY;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-
-      const formulaInfo =
-        waveType === "square"
-          ? "Odd harmonics only, decay ∝ 1/n (Gibbs overshoot ~9% at jumps)"
-          : waveType === "sawtooth"
-          ? "All harmonics (even & odd), decay ∝ 1/n"
-          : "Odd cosine harmonics only, rapid decay ∝ 1/n² (smooth corners)";
-      readout.innerHTML = `<span>Harmonics Included: <strong>n ≤ ${N}</strong></span><span>${formulaInfo}</span>`;
-    }
-
-    nIn.addEventListener("input", draw);
-    window.addEventListener("book-theme-changed", draw);
-    draw();
-  });
-
-  // LAB 4 (Ch 3): Carnot Heat Engine P–V & Efficiency Simulator
-  document.querySelectorAll('[data-sim="carnot"]').forEach((mount) => {
-    mount.innerHTML = `
-      <div class="sim-header">
-        <span class="sim-title">Interactive Lab 3.1 — Reversible Carnot Cycle Simulator</span>
-        <span class="sim-badge">1 mol Monoatomic Ideal Gas (γ = 5/3)</span>
-      </div>
-      <div class="sim-canvas-wrap"><canvas width="680" height="230"></canvas></div>
-      <div class="sim-controls">
-        <div class="sim-control-item">
-          <label><span>Hot Reservoir T₁</span><span data-val="t1">600 K</span></label>
-          <input type="range" data-in="t1" min="400" max="900" step="10" value="600">
-        </div>
-        <div class="sim-control-item">
-          <label><span>Cold Sink T₂</span><span data-val="t2">300 K</span></label>
-          <input type="range" data-in="t2" min="150" max="390" step="10" value="300">
-        </div>
-      </div>
-      <div class="sim-readout" data-readout></div>
-    `;
-    const canvas = mount.querySelector("canvas");
-    const ctx = canvas.getContext("2d");
-    const t1In = mount.querySelector('[data-in="t1"]');
-    const t2In = mount.querySelector('[data-in="t2"]');
-    const t1Val = mount.querySelector('[data-val="t1"]');
-    const t2Val = mount.querySelector('[data-val="t2"]');
-    const readout = mount.querySelector("[data-readout]");
-
-    function draw() {
-      const c = getThemeColors();
-      const T1 = Number(t1In.value);
-      const T2 = Number(t2In.value);
-      t1Val.textContent = `${T1} K`;
-      t2Val.textContent = `${T2} K`;
-
-      const R = 8.314;
-      const gamma = 5 / 3;
-      const VA = 1.0, VB = 2.0;
-      const VC = VB * Math.pow(T1 / T2, 1 / (gamma - 1));
-      const VD = VA * Math.pow(T1 / T2, 1 / (gamma - 1));
-
-      const PA = (R * T1) / VA;
-      const PB = (R * T1) / VB;
-      const PC = (R * T2) / VC;
-      const PD = (R * T2) / VD;
-
-      const Q1 = R * T1 * Math.log(VB / VA);
-      const Q2 = R * T2 * Math.log(VC / VD);
-      const W = Q1 - Q2;
-      const eta = (1 - T2 / T1) * 100;
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const padL = 48, padB = 28, padT = 18, padR = 28;
-      const plotW = canvas.width - padL - padR;
-      const plotH = canvas.height - padT - padB;
-      const maxV = 12;
-      const maxP = (R * 900) / VA;
-
-      const toX = (v) => padL + (Math.min(v, maxV) / maxV) * plotW;
-      const toY = (p) => padT + plotH - (Math.min(p, maxP) / maxP) * plotH;
-
-      ctx.strokeStyle = c.rule;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(padL, padT);
-      ctx.lineTo(padL, padT + plotH);
-      ctx.lineTo(padL + plotW, padT + plotH);
-      ctx.stroke();
-
-      // Draw Cycle A->B (isotherm T1), B->C (adiabat), C->D (isotherm T2), D->A (adiabat)
-      ctx.beginPath();
-      for (let i = 0; i <= 30; i++) {
-        const v = VA + ((VB - VA) * i) / 30;
-        const p = (R * T1) / v;
-        if (i === 0) ctx.moveTo(toX(v), toY(p));
-        else ctx.lineTo(toX(v), toY(p));
-      }
-      for (let i = 1; i <= 30; i++) {
-        const v = VB + ((VC - VB) * i) / 30;
-        const p = PB * Math.pow(VB / v, gamma);
-        ctx.lineTo(toX(v), toY(p));
-      }
-      for (let i = 1; i <= 30; i++) {
-        const v = VC + ((VD - VC) * i) / 30;
-        const p = (R * T2) / v;
-        ctx.lineTo(toX(v), toY(p));
-      }
-      for (let i = 1; i <= 30; i++) {
-        const v = VD + ((VA - VD) * i) / 30;
-        const p = PD * Math.pow(VD / v, gamma);
-        ctx.lineTo(toX(v), toY(p));
-      }
-      ctx.closePath();
-      ctx.fillStyle = "rgba(22, 78, 99, 0.14)";
-      ctx.fill();
-      ctx.strokeStyle = c.accent;
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
-
-      ctx.fillStyle = c.muted;
-      ctx.font = "11px JetBrains Mono, monospace";
-      ctx.fillText("P–V Diagram (Shaded Area = Net Work W)", padL + 10, padT + 14);
-      ctx.fillText("Volume V →", padL + plotW - 72, padT + plotH + 16);
-
-      readout.innerHTML = `
-        <span>Efficiency η = <strong>${eta.toFixed(1)}%</strong></span>
-        <span>Heat In Q₁ = <strong>${Q1.toFixed(0)} J</strong></span>
-        <span>Heat Out Q₂ = <strong>${Q2.toFixed(0)} J</strong></span>
-        <span>Net Work W = <strong>${W.toFixed(0)} J</strong></span>
-      `;
-    }
-
-    t1In.addEventListener("input", draw);
-    t2In.addEventListener("input", draw);
-    window.addEventListener("book-theme-changed", draw);
-    draw();
-  });
-
-  // LAB 5 (Ch 4): Blackbody Spectrum Explorer (Planck vs Rayleigh-Jeans)
-  document.querySelectorAll('[data-sim="blackbody"]').forEach((mount) => {
-    mount.innerHTML = `
-      <div class="sim-header">
-        <span class="sim-title">Interactive Lab 4.1 — Blackbody Spectrum: Planck Quantum vs. Rayleigh–Jeans</span>
-        <span class="sim-badge">Wien's Law &amp; UV Catastrophe</span>
-      </div>
-      <div class="sim-canvas-wrap"><canvas width="680" height="235"></canvas></div>
-      <div class="sim-controls">
-        <div class="sim-control-item">
-          <label><span>Blackbody Temperature T</span><span data-val="temp">5500 K</span></label>
-          <input type="range" data-in="temp" min="2500" max="8500" step="100" value="5500">
-        </div>
-      </div>
-      <div class="sim-readout" data-readout></div>
-    `;
-    const canvas = mount.querySelector("canvas");
-    const ctx = canvas.getContext("2d");
-    const tIn = mount.querySelector('[data-in="temp"]');
-    const tVal = mount.querySelector('[data-val="temp"]');
-    const readout = mount.querySelector("[data-readout]");
-
-    function draw() {
-      const c = getThemeColors();
-      const T = Number(tIn.value);
-      tVal.textContent = `${T} K`;
-
-      const h = 6.626e-34;
-      const c0 = 3.0e8;
-      const kB = 1.381e-23;
-      const sigma = 5.67e-8;
-      const b = 2.898e-3;
-
-      const lambdaPeakNm = (b / T) * 1e9;
-      const totalFlux = sigma * Math.pow(T, 4);
-
-      const planck = (lamM) => {
-        const x = (h * c0) / (lamM * kB * T);
-        if (x > 500) return 0;
-        return (8 * Math.PI * h * c0) / (Math.pow(lamM, 5) * (Math.exp(x) - 1));
-      };
-      const rj = (lamM) => (8 * Math.PI * kB * T) / Math.pow(lamM, 4);
-
-      // Normalize height against T = 7500 K peak for clean visual scaling
-      const refPeak = planck(b / 7500);
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const padL = 46, padB = 28, padT = 18, padR = 24;
-      const plotW = canvas.width - padL - padR;
-      const plotH = canvas.height - padT - padB;
-      const maxLamNm = 2000;
-
-      // Visible spectrum band (380 nm - 750 nm)
-      const visX1 = padL + (380 / maxLamNm) * plotW;
-      const visX2 = padL + (750 / maxLamNm) * plotW;
-      const grad = ctx.createLinearGradient(visX1, 0, visX2, 0);
-      grad.addColorStop(0, "rgba(139, 92, 246, 0.16)");
-      grad.addColorStop(0.35, "rgba(59, 130, 246, 0.16)");
-      grad.addColorStop(0.6, "rgba(34, 197, 94, 0.16)");
-      grad.addColorStop(0.85, "rgba(234, 179, 8, 0.16)");
-      grad.addColorStop(1, "rgba(239, 68, 68, 0.16)");
-      ctx.fillStyle = grad;
-      ctx.fillRect(visX1, padT, visX2 - visX1, plotH);
-
-      ctx.strokeStyle = c.rule;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(padL, padT);
-      ctx.lineTo(padL, padT + plotH);
-      ctx.lineTo(padL + plotW, padT + plotH);
-      ctx.stroke();
-
-      // Classical Rayleigh-Jeans curve (dashed warning)
-      ctx.save();
-      ctx.strokeStyle = c.warn;
-      ctx.setLineDash([5, 4]);
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      let started = false;
-      for (let i = 1; i <= 180; i++) {
-        const lamNm = (maxLamNm * i) / 180;
-        const val = rj(lamNm * 1e-9);
-        if (val > refPeak * 1.15) continue;
-        const px = padL + (lamNm / maxLamNm) * plotW;
-        const py = padT + plotH - (val / refPeak) * plotH;
-        if (!started) {
-          ctx.moveTo(px, py);
-          started = true;
+  /* ---------- Quiz grader ---------- */
+  function initQuizzes() {
+    document.addEventListener('click', e => {
+      const btn = e.target.closest('[data-quiz-check]');
+      if (!btn) return;
+      const group = btn.closest('.quiz');
+      if (!group) return;
+      const qs = $$('.quiz-q', group);
+      let score = 0;
+      qs.forEach(q => {
+        const picked = q.querySelector('input:checked');
+        const correct = q.dataset.answer;
+        const fb = q.querySelector('.fb');
+        if (!fb) return;
+        if (picked && picked.value === correct) {
+          q.classList.add('ok'); q.classList.remove('bad');
+          fb.textContent = '✓ Correct'; fb.style.color = 'var(--green)';
+          score++;
         } else {
-          ctx.lineTo(px, py);
+          q.classList.add('bad'); q.classList.remove('ok');
+          fb.textContent = '✗ Correct answer: ' + correct;
+          fb.style.color = 'var(--warn-border)';
         }
-      }
-      ctx.stroke();
-      ctx.restore();
+      });
+      const out = group.querySelector('.score');
+      if (out) out.textContent = `Score: ${score} / ${qs.length}`;
+    });
+  }
 
-      // Planck Quantum curve (solid accent)
-      ctx.strokeStyle = c.accent;
-      ctx.lineWidth = 2.6;
+  /* ---------- Simulations ---------- */
+  function initProjectileSim() {
+    const root = document.getElementById('sim-projectile');
+    if (!root) return;
+    const canvas = root.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const v0 = root.querySelector('[data-p=v0]');
+    const th = root.querySelector('[data-p=theta]');
+    const v0Out = root.querySelector('[data-out=v0]');
+    const thOut = root.querySelector('[data-out=theta]');
+    const rOut = root.querySelector('[data-out=range]');
+    const hOut = root.querySelector('[data-out=height]');
+    const tOut = root.querySelector('[data-out=time]');
+    const g = 9.81;
+    const W = canvas.width = 620, H = canvas.height = 300;
+    const padL = 40, padR = 20, padB = 30, padT = 20;
+
+    function draw() {
+      const V = +v0.value, T = (+th.value) * Math.PI / 180;
+      const vx = V * Math.cos(T), vy = V * Math.sin(T);
+      const Tf = 2 * vy / g, R = vx * Tf, Hm = (vy * vy) / (2 * g);
+      v0Out.textContent = V.toFixed(1) + ' m/s';
+      thOut.textContent = th.value + '°';
+      rOut.textContent = R.toFixed(2) + ' m';
+      hOut.textContent = Hm.toFixed(2) + ' m';
+      tOut.textContent = Tf.toFixed(2) + ' s';
+
+      const maxX = Math.max(R, 1), maxY = Math.max(Hm, 1);
+      const sx = (W - padL - padR) / maxX;
+      const sy = (H - padT - padB) / maxY;
+      const s = Math.min(sx, sy);
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = '#a89f8b'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, H - padB); ctx.lineTo(W - padR, H - padB);
+      ctx.moveTo(padL, padT); ctx.lineTo(padL, H - padB); ctx.stroke();
+      ctx.fillStyle = '#6b6b6b'; ctx.font = '11px sans-serif';
+      ctx.fillText('x (m)', W - padR - 30, H - padB + 16);
+      ctx.fillText('y (m)', padL - 28, padT + 10);
+
+      ctx.strokeStyle = '#7a1f1f'; ctx.lineWidth = 2;
       ctx.beginPath();
-      for (let i = 1; i <= 200; i++) {
-        const lamNm = (maxLamNm * i) / 200;
-        const val = Math.min(planck(lamNm * 1e-9), refPeak * 1.05);
-        const px = padL + (lamNm / maxLamNm) * plotW;
-        const py = padT + plotH - (val / refPeak) * plotH;
-        if (i === 1) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+      for (let i = 0; i <= 200; i++) {
+        const t = (i / 200) * Tf;
+        const x = padL + vx * t * s;
+        const y = H - padB - (vy * t - 0.5 * g * t * t) * s;
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
       }
       ctx.stroke();
-
-      ctx.fillStyle = c.muted;
-      ctx.font = "11px JetBrains Mono, monospace";
-      ctx.fillText("Visible (380–750 nm)", visX1 + 4, padT + 14);
-      ctx.fillText("Solid: Planck | Dashed: Rayleigh–Jeans (UV ∞)", padL + 230, padT + 14);
-      ctx.fillText("2000 nm (IR)", padL + plotW - 76, padT + plotH + 16);
-
-      const band =
-        lambdaPeakNm < 380 ? "Ultraviolet" : lambdaPeakNm <= 750 ? "Visible Light" : "Infrared";
-      readout.innerHTML = `
-        <span>Peak λ_m = <strong>${lambdaPeakNm.toFixed(0)} nm</strong> (${band})</span>
-        <span>Emissive Power E = σT⁴ = <strong>${(totalFlux / 1e6).toFixed(2)} MW/m²</strong></span>
-      `;
     }
-
-    tIn.addEventListener("input", draw);
-    window.addEventListener("book-theme-changed", draw);
+    [v0, th].forEach(el => el.addEventListener('input', draw));
     draw();
-  });
-});
+  }
+
+  function initDampedSim() {
+    const root = document.getElementById('sim-damped');
+    if (!root) return;
+    const canvas = root.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const gIn = root.querySelector('[data-p=gamma]');
+    const wIn = root.querySelector('[data-p=omega]');
+    const gOut = root.querySelector('[data-out=gamma]');
+    const wOut = root.querySelector('[data-out=omega]');
+    const W = canvas.width = 620, H = canvas.height = 220;
+    const w0 = 1.0;
+
+    function draw() {
+      const gamma = +gIn.value, omega = +wIn.value;
+      gOut.textContent = gamma.toFixed(2);
+      wOut.textContent = omega.toFixed(2);
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = '#d8d2c4';
+      ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+      // Response curve: amplitude vs. omega/omega0
+      const A = w => 1 / Math.sqrt((w0 * w0 - w * w) ** 2 + 4 * gamma * gamma * w * w);
+      ctx.strokeStyle = '#7a1f1f'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let px = 0; px < W; px++) {
+        const w = (px / W) * 3;
+        const y = H / 2 - A(w) * (H - 40);
+        px === 0 ? ctx.moveTo(px, y) : ctx.lineTo(px, y);
+      }
+      ctx.stroke();
+      // Marker at current omega
+      const w = omega;
+      const y = H / 2 - A(w) * (H - 40);
+      const px = (w / 3) * W;
+      ctx.fillStyle = '#1e3a5f';
+      ctx.beginPath(); ctx.arc(px, y, 5, 0, Math.PI * 2); ctx.fill();
+    }
+    [gIn, wIn].forEach(el => el.addEventListener('input', draw));
+    draw();
+  }
+
+  function initFourierSim() {
+    const root = document.getElementById('sim-fourier');
+    if (!root) return;
+    const canvas = root.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width = 620, H = canvas.height = 220;
+    const waveformSel = root.querySelector('[data-p=wave]');
+    const nRange = root.querySelector('[data-p=n]');
+    const nOut = root.querySelector('[data-out=n]');
+
+    function draw() {
+      const n = +nRange.value;
+      nOut.textContent = n;
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = '#d8d2c4';
+      ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+      const type = waveformSel.value;
+      ctx.strokeStyle = '#7a1f1f'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let px = 0; px < W; px++) {
+        const t = (px / W) * 2 * Math.PI;
+        let y = 0;
+        if (type === 'square') {
+          for (let k = 1; k <= n; k += 2) y += (4 / Math.PI) * Math.sin(k * t) / k;
+        } else if (type === 'saw') {
+          for (let k = 1; k <= n; k++) y += (2 / Math.PI) * Math.sin(k * t) / k * (k % 2 ? 1 : -1);
+        } else {
+          for (let k = 1; k <= n; k += 2) y += (8 / (Math.PI * Math.PI)) * Math.cos(k * t) / (k * k);
+        }
+        const py = H / 2 - y * (H / 4);
+        px === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+    waveformSel.addEventListener('change', draw);
+    nRange.addEventListener('input', draw);
+    draw();
+  }
+
+  function initCarnotSim() {
+    const root = document.getElementById('sim-carnot');
+    if (!root) return;
+    const canvas = root.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const t1 = root.querySelector('[data-p=t1]');
+    const t2 = root.querySelector('[data-p=t2]');
+    const t1Out = root.querySelector('[data-out=t1]');
+    const t2Out = root.querySelector('[data-out=t2]');
+    const effOut = root.querySelector('[data-out=eff]');
+    const W = canvas.width = 620, H = canvas.height = 260;
+
+    function draw() {
+      const T1 = +t1.value, T2 = +t2.value;
+      t1Out.textContent = T1 + ' K';
+      t2Out.textContent = T2 + ' K';
+      const eff = Math.max(0, 1 - T2 / T1);
+      effOut.textContent = (eff * 100).toFixed(1) + '%';
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = '#a89f8b';
+      ctx.beginPath(); ctx.moveTo(40, H - 30); ctx.lineTo(W - 20, H - 30);
+      ctx.moveTo(40, 20); ctx.lineTo(40, H - 30); ctx.stroke();
+      // Two isotherms + two adiabats
+      const p1 = 4, v1 = 1, v2 = 2, v3 = 3, v4 = 1.7;
+      const scale = 40;
+      ctx.strokeStyle = '#7a1f1f'; ctx.lineWidth = 2;
+      // Isotherm T1: p = p1*v1/v
+      ctx.beginPath();
+      for (let v = v1; v <= v2; v += 0.02) { const p = p1 * v1 / v; const x = 40 + v * scale * 1.6; const y = H - 30 - p * scale * 1.6; v === v1 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+      ctx.stroke();
+      // Isotherm T2 (lower pressure)
+      ctx.beginPath();
+      const pC = (p1 * v1 / v2) * (T2 / T1);
+      for (let v = v4; v <= v3; v += 0.02) { const p = pC * v4 / v; const x = 40 + v * scale * 1.6; const y = H - 30 - p * scale * 1.6; v === v4 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+      ctx.stroke();
+      // Adiabats (sketch)
+      ctx.strokeStyle = '#1e3a5f';
+      ctx.beginPath();
+      for (let v = v2; v <= v3; v += 0.02) { const p = (p1 * v1 / v2) * Math.pow(v2 / v, 1.4); const x = 40 + v * scale * 1.6; const y = H - 30 - p * scale * 1.6; v === v2 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+      ctx.stroke();
+      ctx.beginPath();
+      for (let v = v4; v <= v1; v += 0.02) { const p = pC * v4 / v * Math.pow(v4 / v, 0.4); const x = 40 + v * scale * 1.6; const y = H - 30 - p * scale * 1.6; v === v4 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+      ctx.stroke();
+    }
+    [t1, t2].forEach(el => el.addEventListener('input', () => {
+      // enforce t1 > t2
+      if (+t1.value <= +t2.value) t1.value = +t2.value + 50;
+      draw();
+    }));
+    draw();
+  }
+
+  function initBlackbodySim() {
+    const root = document.getElementById('sim-blackbody');
+    if (!root) return;
+    const canvas = root.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const tIn = root.querySelector('[data-p=temperature]');
+    const tOut = root.querySelector('[data-out=temperature]');
+    const peakOut = root.querySelector('[data-out=peak]');
+    const W = canvas.width = 620, H = canvas.height = 260;
+    const h = 6.626e-34, c = 3e8, kB = 1.381e-23;
+
+    function planck(lam, T) {
+      return (8 * Math.PI * h * c) / Math.pow(lam, 5) / (Math.exp(h * c / (lam * kB * T)) - 1);
+    }
+    function draw() {
+      const T = +tIn.value;
+      tOut.textContent = T + ' K';
+      const peakNm = (2.898e-3 / T) * 1e9;
+      peakOut.textContent = peakNm.toFixed(0) + ' nm';
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = '#a89f8b';
+      ctx.beginPath(); ctx.moveTo(40, H - 30); ctx.lineTo(W - 20, H - 30);
+      ctx.moveTo(40, 20); ctx.lineTo(40, H - 30); ctx.stroke();
+      // Planck curve across wavelengths 100 - 3000 nm
+      const lamMin = 100e-9, lamMax = 3000e-9;
+      let maxY = 0;
+      const pts = [];
+      for (let i = 0; i <= 200; i++) {
+        const lam = lamMin + (lamMax - lamMin) * (i / 200);
+        const y = planck(lam, T);
+        pts.push([lam, y]);
+        if (y > maxY) maxY = y;
+      }
+      ctx.strokeStyle = '#7a1f1f'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      pts.forEach(([lam, y], i) => {
+        const px = 40 + (lam - lamMin) / (lamMax - lamMin) * (W - 60);
+        const py = H - 30 - (y / maxY) * (H - 70);
+        i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+      // Peak marker
+      const peakLam = 2.898e-3 / T;
+      if (peakLam >= lamMin && peakLam <= lamMax) {
+        const px = 40 + (peakLam - lamMin) / (lamMax - lamMin) * (W - 60);
+        ctx.strokeStyle = '#1e3a5f'; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(px, 20); ctx.lineTo(px, H - 30); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#1e3a5f';
+        ctx.fillText('λ_m', px + 4, 30);
+      }
+      // Rayleigh-Jeans (divergent) faint curve
+      ctx.strokeStyle = 'rgba(168,67,47,.35)'; ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      const rjMax = 3 * planck(lamMax, T);
+      for (let i = 0; i <= 200; i++) {
+        const lam = lamMin + (lamMax - lamMin) * (i / 200);
+        const y = (8 * Math.PI * kB * T) / Math.pow(lam, 4);
+        const px = 40 + (lam - lamMin) / (lamMax - lamMin) * (W - 60);
+        const py = H - 30 - Math.min(1, y / (rjMax + 1)) * (H - 70);
+        i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      }
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+    tIn.addEventListener('input', draw);
+    draw();
+  }
+
+  /* ---------- Boot ---------- */
+  function boot() {
+    renderChapters();
+    buildTOC();
+    renderMath();
+    initTheme();
+    initRevision();
+    initSearch();
+    initStudyProgress();
+    initExpand();
+    initCopyLatex();
+    initSidebar();
+    initScrollSpy();
+    initQuizzes();
+    initProjectileSim();
+    initDampedSim();
+    initFourierSim();
+    initCarnotSim();
+    initBlackbodySim();
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
